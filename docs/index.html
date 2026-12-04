@@ -64,7 +64,9 @@
   #app.learn #sets { display:none; }
   #app.learn #learnPanel { display:flex; }
   #app.learn #learnBar { display:flex; }
-  #learnPanel { grid-area:sets; flex-direction:column; gap:6px; padding:0 10px; min-height:0; min-width:0; overflow-y:auto; overflow-x:hidden; height:218px; }
+  #learnPanel { grid-area:sets; flex-direction:column; gap:6px; padding:0 10px; min-height:0; min-width:0; overflow-y:auto; overflow-x:hidden;
+    height:clamp(118px, calc(100vh - 470px), 218px); }
+  @media (orientation: portrait) and (max-height: 700px) { #score b { font-size:38px; } #score .who { font-size:15px; } }
   #score { display:flex; align-items:baseline; justify-content:center; gap:10px; background:none; border:0; padding:0; min-height:0;
     font-variant-numeric:tabular-nums; flex:0 0 auto; border-radius:12px; }
   #score b { font-size:46px; font-weight:800; line-height:1; }

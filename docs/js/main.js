@@ -189,7 +189,7 @@ $('introBtn').addEventListener('click', async () => {
   }
 });
 setupSetList(); setupSoundSettings(); setupCameraControls(showErr);
-const learnUI = initLearnUI({ playSound, say, soundMode: () => $('soundMode').value });
+const learnUI = initLearnUI({ playSound, say, unlockAudio, soundMode: () => $('soundMode').value });
 window.__learn = { log: learnLog, state: learnState, test: learnTest, on: onLearn };
 
 // ---------- simulator: no camera, no models; start right away ----------

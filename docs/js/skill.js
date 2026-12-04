@@ -591,6 +591,14 @@ function feedbackFor(plan, playerT, hinted) {
 
 // ---- history, game, persistence ----
 export const history = () => (ensureInit(), hist.slice());
+// cheap getters for the learn-mode UI (summary() is for the progress screen and costs ~100 ms)
+export function sessionScore() { ensureInit(); return { you: S.session.you, app: S.session.app, rounds: S.session.rounds }; }
+export function recentAppRate(n = 30) {   // share of the last n scored rounds the app won (as summary().appRateRecent)
+  ensureInit();
+  let k = 0, a = 0;
+  for (let i = hist.length - 1; i >= 0 && k < n; i--) { if (!hist[i].scored) continue; k++; if (hist[i].winner === 'app') a++; }
+  return { rate: k ? a / k : null, n: k };
+}
 export function newGame() { ensureInit(); S.session = { you: 0, app: 0, rounds: 0, hints: 0, startedAt: clock() }; persist(); }
 export function resetSkill() { ensureInit(); S = freshState(); hist = []; ver++; rewriteHist(); persist(); }
 export const exportJSON = () => (ensureInit(), JSON.stringify({ v: SKILL_VERSION, skill: JSON.parse(serial()), history: hist, target }));

@@ -91,6 +91,76 @@ ok(await page.evaluate(() => window.__learn.log().results.every(r => r.how !== '
   await p2.close();
 }
 
+// review items: mic off with learn mode (preference kept), first tap on 🎓, set-learn-changed, Sound = off, layout
+{
+  const ctx = await browser.newContext({ viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true, permissions: ['microphone'] });
+  const p3 = await ctx.newPage();
+  p3.on('pageerror', e => errors.push(e.message));
+  p3.on('dialog', d => d.accept());
+  await p3.addInitScript(() => { if (!sessionStorage.getItem('i')) { localStorage.clear(); localStorage.setItem('set.voice.calibSkipped.v1', '1'); sessionStorage.setItem('i', '1'); } });
+  await p3.goto(`${url}?sim&seed=4`);
+  await p3.waitForFunction(() => window.__learn && window.__sim);
+  const stageOff = await p3.evaluate(() => document.getElementById('stage').getBoundingClientRect().height);
+  await p3.click('#learnBtn'); await p3.waitForTimeout(800);
+  const stageOn = await p3.evaluate(() => document.getElementById('stage').getBoundingClientRect().height);
+  ok(stageOn >= 240, `360x640 portrait: camera stage ${Math.round(stageOn)} px in learn mode (${Math.round(stageOff)} px normal)`);
+  await p3.click('#micBtn');
+  await p3.waitForFunction(() => document.getElementById('micBtn').classList.contains('on'), null, { timeout: 30000 }).catch(() => {});
+  const micState = () => p3.evaluate(async () => ({ enabled: (await import('./js/mic.js')).micEnabled(), btn: document.getElementById('micBtn').classList.contains('on'), pref: localStorage.getItem('set.learn.mic') }));
+  ok((await micState()).enabled, 'mic on');
+  await p3.click('#learnBtn'); await p3.waitForTimeout(500);
+  let m = await micState();
+  ok(!m.enabled && m.pref === '1', `learn off: mic off, preference kept (${JSON.stringify(m)})`);
+  await p3.click('#learnBtn');
+  await p3.waitForFunction(() => document.getElementById('micBtn').classList.contains('on'), null, { timeout: 30000 }).catch(() => {});
+  m = await micState();
+  ok(m.enabled && m.btn, `learn on again: mic back on (${JSON.stringify(m)})`);
+  // mic.js turns itself off (the track ended): the button follows
+  await p3.evaluate(async () => (await import('./js/mic.js')).disableMic()); await p3.waitForTimeout(800);
+  ok(!(await micState()).btn, 'mic button goes off when mic.js stops by itself');
+  // tab hidden during a race: the race is abandoned (and its time never counted)
+  await p3.waitForFunction(() => window.__learn.state().state === 'race', null, { timeout: 30000 }).catch(() => {});
+  const hid = await p3.evaluate(async () => {
+    const no = window.__learn.state().round?.no;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); document.dispatchEvent(new Event('visibilitychange'));
+    const res = window.__learn.log().results.find(r => r.no === no);
+    return { no, how: res?.how, reason: res?.reason, censorT: res?.censorT };
+  });
+  ok(hid.how === 'abandoned' && hid.reason === 'hidden' && hid.censorT == null, `tab hidden mid-race: abandoned (${JSON.stringify(hid)})`);
+  // reload with learn + mic on: the first tap is on 🎓 (turns learn off) -> the mic stays off
+  await p3.reload(); await p3.waitForFunction(() => window.__learn && window.__sim);
+  await p3.tap('#learnBtn'); await p3.waitForTimeout(1500);
+  m = await micState();
+  ok(!m.enabled && !(await p3.evaluate(() => window.__learn.state().on)), `first tap turning learn off leaves the mic off (${JSON.stringify(m)})`);
+  // learn on again (the 🎓 tap turns the mic on from the preference), then set-learn-changed refreshes the score
+  await p3.tap('#learnBtn'); await p3.waitForTimeout(500);
+  const sc = await p3.evaluate(async () => {
+    const skill = await import('./js/skill.js');
+    skill.newGame();
+    document.getElementById('scoreYou').textContent = '9';
+    window.dispatchEvent(new Event('set-learn-changed'));
+    return document.getElementById('scoreYou').textContent;
+  });
+  ok(sc === '0', `set-learn-changed refreshes the score (${sc})`);
+  // Sound = off: nothing is spoken (a forced hint). Mic off first: Chromium's fake audio device beeps, which
+  // mic.js may take for "SET!" (a claim holds the race and no hint comes)
+  if (await p3.evaluate(() => document.getElementById('micBtn').classList.contains('on'))) { await p3.click('#micBtn'); await p3.waitForTimeout(300); }
+  const spoken = {};
+  await p3.evaluate(async () => {
+    let n = 0; const orig = speechSynthesis.speak.bind(speechSynthesis); speechSynthesis.speak = u => { if (u.text.trim()) n++; return orig(u); };
+    const sel = document.getElementById('soundMode'); sel.value = 'off'; sel.dispatchEvent(new Event('change'));
+    window.__learn.test.planHook = p => ({ ...p, app: { t: 60, setIndex: p.sets.length ? 0 : -1 }, hints: p.sets.length ? [{ t: 0.1, level: 1, setIndex: 0, text: 'hint', say: 'Hint.', cards: [] }] : [] });
+    window.__sim.table.newDeck(performance.now());
+    window.__spoken = () => n;
+  });
+  await p3.waitForFunction(() => window.__learn.state().round?.hintsShown.length >= 1, null, { timeout: 30000 }).catch(() => {});
+  await p3.waitForTimeout(500);
+  Object.assign(spoken, await p3.evaluate(() => ({ n: window.__spoken(), hints: window.__learn.state().round?.hintsShown.length ?? -1 })));
+  ok(spoken.n === 0 && spoken.hints >= 1, `Sound = off: hint shown but not spoken (${JSON.stringify(spoken)})`);
+  await ctx.close();
+}
+
 console.log(errors.length ? 'PAGE ERRORS:\n  ' + errors.join('\n  ') : 'no page errors');
 console.log(problems.length || errors.length ? `${problems.length} FAILED` : 'all OK');
 await browser.close(); srv.close();

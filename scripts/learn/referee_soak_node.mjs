@@ -11,13 +11,15 @@ const N = +arg('rounds', 500), SPEED = +arg('speed', 1), SEED = +arg('seed', 1),
 const OUT = arg('out', null), VERBOSE = process.argv.includes('-v');
 
 // virtual clock for every module (performance.now, Date.now, setTimeout)
+const SEED_RND = () => SEED * 31 + 7;
 let T = 10000;
 Object.defineProperty(performance, 'now', { value: () => T, configurable: true, writable: true });
-const d0 = Date.now(); Date.now = () => d0 + T;
+const d0 = 1.75e12; Date.now = () => d0 + T;   // fixed: runs are reproducible
+// seeded Math.random before anything is imported (skill.js keeps a reference to it)
+{ let a = (SEED_RND() * 2654435761) >>> 0; Math.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 const timers = [];
 globalThis.setTimeout = (f, ms = 0, ...a) => { timers.push({ at: T + ms, f, a }); return timers.length; };
 globalThis.clearTimeout = () => {};
-{ const r = (await import(new URL('../../docs/js/sim.js', import.meta.url))).rng32(SEED * 31 + 7); Math.random = r; }   // the skill stub draws with Math.random
 
 const docs = new URL('../../docs/js/', import.meta.url);
 const tracker = await import(new URL('tracker.js', docs));
