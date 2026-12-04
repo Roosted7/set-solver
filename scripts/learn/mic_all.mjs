@@ -18,7 +18,7 @@ const run = args => new Promise(res => {
 if (!fs.existsSync(`${SCRATCH}/mic_room.wav`)) console.log((await run(['mic_make_audio.mjs'])).out);
 console.log((await run(['mic_offline.mjs'])).out);
 const batches = [
-  [['mic_browser.mjs', 'mic_room', '--busy'], ['mic_browser.mjs', 'mic_room', '--energy'], ['mic_browser.mjs', 'mic_noisy', '--energy']],
+  [['mic_browser.mjs', 'mic_room', '--busy'], ['mic_browser.mjs', 'mic_noisy'], ['mic_browser.mjs', 'mic_room', '--energy'], ['mic_browser.mjs', 'mic_noisy', '--energy']],
   [['mic_browser.mjs', 'mic_room', '--energy', '--calib'], ['mic_browser.mjs', 'mic_room', '--energy', '--sr', '44100'], ['mic_browser.mjs', 'mic_room', '--energy', '--script']],
 ];
 let failed = 0;

@@ -4,7 +4,9 @@
 // training code cannot disagree about features. Outputs: p = P("set"), emb = L2-normalised 48-d embedding
 // (trained so that the same speaker's "SET!"s are close and other words / sounds are far), used with the
 // one-shot calibration.
-import { createSession, modelsReady, ort, backends } from './runtime.js';
+// runtime.js (onnxruntime-web from the CDN) is imported in loadVoice, so the constants below can be
+// imported anywhere, e.g. by node tests
+let RT = null;
 
 export const VOICE_SR = 16000;
 export const ONSET_OFFSET = 2400;                 // 0.15 s of audio before the onset ...
@@ -29,11 +31,12 @@ let session = null, loading = null;
 export function loadVoice(opts = {}) {
   if (loading && !opts.eps) return loading;
   const p = (async () => {
-    await modelsReady.catch(() => {});      // sessions are created one at a time (see runtime.js)
-    const s = await createSession('voice', VOICE_MODEL, opts.eps || DEFAULT_EPS);
+    RT ||= await import('./runtime.js');
+    await RT.modelsReady.catch(() => {});   // sessions are created one at a time (see runtime.js)
+    const s = await RT.createSession('voice', VOICE_MODEL, opts.eps || DEFAULT_EPS);
     for (let i = 0; i < 2; i++) await run(s, new Float32Array(CLIP_SAMPLES));   // warm-up (allocations / shaders)
     session = s;
-    return { backend: backends.voice };
+    return { backend: RT.backends.voice };
   })();
   loading = p;
   p.catch(() => { if (loading === p) loading = null; });   // allow a retry after a failed load
@@ -43,7 +46,7 @@ export function loadVoice(opts = {}) {
 // one run at a time on the session
 let chain = Promise.resolve();
 function run(s, x) {
-  const r = chain.then(() => s.run({ audio: new ort.Tensor('float32', x, [1, CLIP_SAMPLES]) }));
+  const r = chain.then(() => s.run({ audio: new RT.ort.Tensor('float32', x, [1, CLIP_SAMPLES]) }));
   chain = r.catch(() => {});
   return r;
 }

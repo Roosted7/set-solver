@@ -36,6 +36,7 @@ async function run(name, mode, srIn) {
 }
 
 for (const name of ['mic_room', 'mic_noisy']) {
-  for (const mode of ['energy', 'stub']) console.log((await run(name, mode)).text + '\n');
+  // the real voice model needs onnxruntime-web (browser): mic_browser.mjs covers it
+  console.log((await run(name, 'energy')).text + '\n');
 }
 console.log((await run('mic_room', 'energy', 44100)).text);
