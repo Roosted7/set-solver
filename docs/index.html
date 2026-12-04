@@ -34,7 +34,75 @@
     .setItem i { margin-top:3px; }
     #statusBox { padding-top:8px; }
   }
-  #statusBox { grid-area:status; padding:6px 10px 0; min-width:0; }
+  /* Learn mode adds the score / hint / result panel (where the set list is) and a controls bar. */
+  #app.learn { grid-template-rows:auto minmax(0,1fr) auto auto auto auto;
+    grid-template-areas:"status" "stage" "sets" "lbar" "cam" "act"; }
+  @media (orientation: landscape) {
+    #app.learn { grid-template-rows:auto auto minmax(0,1fr); grid-template-columns:minmax(120px,17vw) minmax(0,1fr) minmax(150px,22vw);
+      grid-template-areas:"status stage act" "lbar stage sets" "cam stage sets"; }
+    #raceInd { font-size:11.5px !important; }
+    .whyNot { display:none; }
+    .rcWhy td.k { white-space:normal !important; }
+    .rcWhy { font-size:11.5px !important; }
+    .rcHead { font-size:14px !important; }
+    #statusBox { flex-direction:column; align-items:stretch; }
+    #app.learn #status { font-size:14px; overflow-wrap:anywhere; }
+    #learnBtn { align-self:stretch; }
+    #learnBar { flex-wrap:wrap; align-content:flex-start; }
+    #targetRow { flex:1 1 100% !important; flex-wrap:wrap; }
+    #learnPanel { height:auto !important; padding:0 8px 8px !important; }
+    #score b { font-size:34px !important; }
+    #score .who { font-size:13px !important; }
+    .rcBody { flex-direction:column; align-items:flex-start !important; }
+    #hintBox { font-size:14px !important; }
+  }
+  [hidden] { display:none !important; }
+  #statusBox { grid-area:status; padding:6px 10px 0; min-width:0; display:flex; gap:8px; align-items:flex-start; }
+  #statusText { flex:1; min-width:0; }
+  #learnBtn { flex:0 0 auto; min-height:36px; padding:4px 12px; font-size:18px; }
+  #learnPanel, #learnBar { display:none; }
+  #app.learn #sets { display:none; }
+  #app.learn #learnPanel { display:flex; }
+  #app.learn #learnBar { display:flex; }
+  #learnPanel { grid-area:sets; flex-direction:column; gap:6px; padding:0 10px; min-height:0; min-width:0; overflow-y:auto; overflow-x:hidden; height:218px; }
+  #score { display:flex; align-items:baseline; justify-content:center; gap:10px; background:none; border:0; padding:0; min-height:0;
+    font-variant-numeric:tabular-nums; flex:0 0 auto; border-radius:12px; }
+  #score b { font-size:46px; font-weight:800; line-height:1; }
+  #scoreYou { color:#3ddc78; } #scoreApp { color:var(--accent); }
+  #score .who { font-size:17px; color:var(--dim); font-weight:600; }
+  #score .dash { font-size:30px; color:#666; }
+  #raceInd { font-size:13px; color:var(--dim); text-align:center; min-height:17px; flex:0 0 auto; }
+  #raceInd.live::before { content:''; display:inline-block; width:8px; height:8px; border-radius:50%; background:#3ddc78;
+    margin-right:7px; vertical-align:1px; animation:pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity:.2; } }
+  #hintBox { display:flex; gap:8px; align-items:baseline; background:#0d2230; border:1px solid #5ad1ff66; border-radius:10px;
+    padding:6px 10px; color:#d6f2ff; font-size:16px; font-weight:600; flex:0 0 auto; }
+  .hintTag { color:#5ad1ff; font-size:11px; text-transform:uppercase; letter-spacing:1px; font-weight:700; }
+  .rc { background:#141414; border:1px solid var(--line); border-radius:12px; padding:7px 10px; min-height:0; overflow:hidden; flex:0 1 auto; }
+  .rc.you { border-color:#3ddc7880; } .rc.app { border-color:#ffd40080; } .rc.wrong { border-color:#ff5a5a80; }
+  .rcHead { font-size:15px; margin-bottom:5px; display:flex; gap:4px 8px; align-items:baseline; flex-wrap:wrap; font-variant-numeric:tabular-nums; }
+  .rcHead b.you { color:#3ddc78; } .rcHead b.app { color:var(--accent); } .rcHead b.bad { color:#ff6b6b; }
+  .rcSub { color:var(--dim); font-size:12.5px; }
+  .rcBody { display:flex; gap:10px; align-items:center; }
+  .rcCards { display:flex; gap:4px; flex:0 0 auto; }
+  .rcCards svg { display:block; border-radius:4px; }
+  .rcWhy { border-collapse:collapse; font-size:12.5px; }
+  .rcWhy td { padding:0 8px 1px 0; white-space:nowrap; }
+  .rcWhy td:first-child { color:var(--dim); }
+  .rcWhy td.k { color:#9be39b; }
+  .rcWhy td.ok { color:#9be39b; padding-right:0; }
+  .rcWhy tr.bad td.ok { color:#ff8080; }
+  .rcWhy tr.bad td.k { color:#ff8080; font-weight:650; }
+  .rcWhy tr.bad td:first-child { color:#ff8080; }
+  .whyNot { color:#ffb0b0; }
+  #learnBar { grid-area:lbar; gap:8px; align-items:center; padding:0 10px; min-width:0; }
+  #targetRow { flex:1; display:flex; align-items:center; gap:8px; font-size:13px; color:var(--dim); min-width:0; }
+  #targetRow b { color:var(--fg); font-variant-numeric:tabular-nums; }
+  #targetRow input { flex:1; min-width:70px; accent-color:var(--accent); }
+  #recentRate { font-size:11px; white-space:nowrap; }
+  #micBtn, #progressBtn { min-width:46px; padding:6px 10px; font-size:18px; min-height:40px; }
+  #simBar { display:flex; gap:6px; flex-wrap:wrap; justify-content:center; }
+  #simBar button { min-height:34px; padding:5px 11px; font-size:13px; }
   #status { font-weight:650; font-size:16px; }
   #stats { color:var(--dim); font-variant-numeric:tabular-nums; font-size:12px; white-space:pre; margin-top:2px; }
   #stage { grid-area:stage; position:relative; min-height:0; min-width:0; overflow:hidden; background:#000; }
@@ -68,6 +136,8 @@
     font-size:68px; font-weight:900; letter-spacing:2px; color:var(--accent);
     text-shadow:0 4px 24px #000, 0 0 2px #000; transition:all .18s ease-out; z-index:6; pointer-events:none; white-space:nowrap; }
   #banner.show { opacity:1; transform:translate(-50%,-50%) scale(1); }
+  #banner.small { font-size:42px; }
+  #banner.you { color:#3ddc78; }
 
   #settings { position:fixed; inset:auto 12px calc(env(safe-area-inset-bottom) + 12px); z-index:9; max-height:85vh; overflow:auto;
     background:#161616f5; border:1px solid var(--line); border-radius:16px; padding:12px 16px; display:none; max-width:480px; margin:0 auto; }
@@ -99,13 +169,25 @@
 </div>
 
 <div id="app">
-  <div id="statusBox"><div id="status">Ready</div><div id="stats"></div></div>
+  <div id="statusBox"><div id="statusText"><div id="status">Ready</div><div id="stats"></div></div>
+    <button id="learnBtn" title="Learn mode: race the app" aria-pressed="false">🎓</button></div>
   <div id="stage">
     <video id="video" playsinline muted autoplay></video>
     <canvas id="still"></canvas>
     <canvas id="overlay"></canvas>
   </div>
   <div id="sets"><div id="setList"></div></div>
+  <div id="learnPanel">
+    <button id="score" title="Tap to start a new game"><span class="who">You</span><b id="scoreYou">0</b><span class="dash">–</span><b id="scoreApp">0</b><span class="who">App</span></button>
+    <div id="raceInd"></div>
+    <div id="hintBox" hidden><span class="hintTag">Hint</span><span id="hintText"></span></div>
+    <div id="resultCard" class="rc" hidden></div>
+  </div>
+  <div id="learnBar">
+    <label id="targetRow"><span>App wins <b id="targetVal">50 %</b></span><input type="range" id="learnTarget" min="25" max="75" step="5" value="50"><small id="recentRate"></small></label>
+    <button id="micBtn" title="Shout “SET!” to claim a set">🎤</button>
+    <button id="progressBtn" title="Your progress">📈</button>
+  </div>
   <div id="cam">
     <div id="lensButtons"></div>
     <div id="zoomRow"><span>zoom</span><input type="range" id="zoom"><span id="zoomVal"></span></div>

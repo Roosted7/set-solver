@@ -1,6 +1,7 @@
 // Calling sets. Works per set, not per table: a set is called as soon as its own three cards
 // are known, whatever happens with the other cards (a hand, a misread neighbour, a card being dealt).
 // Called sets stay up until one of their cards is taken or changes.
+// Learn mode sets game.quiet: then nothing is shown or announced here; the referee (learn.js) decides.
 
 import { tracks, attrsOf, isLive, isMoving, liveWindow } from './tracker.js';
 
@@ -14,12 +15,14 @@ export const game = {
   status: '',
   colorIdx: 0,
   recent: new Map(),   // card labels of a set -> when it was last on screen (no second "Set!" while it's being picked up)
+  quiet: false,        // learn mode: never show or announce a set
 };
 
 export function resetGame() { game.shown = []; game.dismissed.clear(); game.recent.clear(); game.noSetSince = 0; }
 
 // returns {newSets: number} so the caller can play a sound
 export function evaluate(now, minNoSet) {
+  if (game.quiet) { game.shown = []; game.noSetSince = 0; return { newSets: 0, visible: [] }; }
   const live = tracks.filter(t => isLive(t, now));
   const known = live.filter(t => t.known);
   // the same card can't be on the table twice: keep the more certain reading

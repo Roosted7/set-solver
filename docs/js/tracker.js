@@ -5,6 +5,9 @@
 // smooth out noise but a swapped card is relearned within ~2 readings.
 // Known: certain enough AND the last two readings agree AND it has been read since it was last
 // hidden or moved (so a card that was covered or replaced is never trusted on old evidence).
+// Timestamps for the learn-mode referee (frame times): stillSince = since when the card lies still
+// (set when it appears, stops moving or comes back after being hidden > 1 s), movedAt = first frame of the
+// current motion, goneAt = first frame it was not seen after it was last seen.
 
 import { median, shortSide, rotIoU } from './geometry.js';
 
@@ -14,6 +17,7 @@ const READABLE = 0.5;          // "readable card" probability needed for a readi
 const MOVING = 0.12;           // motion per detection (fraction of the card's short side) counted as moving
 const HIDE_STALE_MS = 350;     // hidden longer than this -> needs a fresh reading
 const DROP_MS = 1500;          // forget a card not seen for this long
+const RESETTLE_MS = 1000;      // hidden longer than this (not just a missed detection) -> "settled" again when back
 
 export const attrsOf = id => [Math.floor(id / 27), Math.floor(id / 9) % 3, Math.floor(id / 3) % 3, id % 3];
 
@@ -23,7 +27,8 @@ export function resetTracks() { tracks = []; }
 
 function newTrack(b, now) {
   return { tid: nextId++, box: b, born: now, seenAt: now, seen: true, hits: 1, motion: 0, movedSinceRead: 0,
-    lp: new Float64Array(12), reads: [], unreadable: 0, label: -1, cert: 0, fresh: false, lastCls: 0, known: false };
+    lp: new Float64Array(12), reads: [], unreadable: 0, label: -1, cert: 0, fresh: false, lastCls: 0, known: false,
+    stillSince: now, movedAt: 0, goneAt: 0 };
 }
 
 function posterior(lp) {
@@ -76,9 +81,13 @@ export function updateTracks(dets, now, region) {
     const s = shortSide(t.box);
     t.motion = Math.hypot(d.cx - t.box.cx - gx, d.cy - t.box.cy - gy) / s;
     t.movedSinceRead += t.motion;
-    if (now - t.seenAt > Math.max(HIDE_STALE_MS, 1.5 * stepMs) || t.movedSinceRead > 0.35) { t.fresh = false; t.known = false; }
+    const wasHidden = now - t.seenAt > Math.max(HIDE_STALE_MS, 1.5 * stepMs);
+    if (wasHidden || t.movedSinceRead > 0.35) { t.fresh = false; t.known = false; }
+    if (t.motion > MOVING) { t.movedAt ||= now; t.stillSince = 0; }
+    else { t.movedAt = 0; if (!t.stillSince || now - t.seenAt > RESETTLE_MS) t.stillSince = now; }
     t.box = d; t.seen = true; t.seenAt = now; t.hits++;
   });
+  for (const t of tracks) if (!t.seen && inRegion(t) && t.goneAt <= t.seenAt) t.goneAt = now;
   tracks = tracks.filter(t => t.seen || now - t.seenAt < DROP_MS);
   // single-frame detections that never came back are noise
   tracks = tracks.filter(t => t.hits >= 2 || now - t.born < 600);
@@ -89,6 +98,7 @@ export function updateTracks(dets, now, region) {
 export const isMoving = t => t.motion > MOVING;
 // "recently seen" scales with how long a processing step takes on this device
 export const setStepMs = ms => { stepMs = stepMs * 0.8 + ms * 0.2; };
+export const getStepMs = () => stepMs;
 export const liveWindow = () => Math.max(400, 2.5 * stepMs);
 export const isLive = (t, now) => t.hits >= 2 && now - t.seenAt < liveWindow();
 
