@@ -2,6 +2,7 @@
 import { tracks, attrsOf } from './tracker.js';
 import { corners } from './geometry.js';
 import { game } from './sets.js';
+import { learnView } from './learn.js';
 
 const $ = id => document.getElementById(id);
 const overlay = $('overlay'), octx = overlay.getContext('2d'), stage = $('stage');
@@ -13,6 +14,8 @@ export const cardName = id => { const [n, c, s, f] = attrsOf(id); return `${NUMB
 export const cardColor = id => COLOR_HEX[COLOR[attrsOf(id)[1]]];
 
 export const view = { srcW: 1, srcH: 1, region: null, sel: null, debug: false, labels: true };
+// learn mode: the referee's own outlines (by card label): its called set, hinted cards
+const MARK = { set: { color: '#ffd400', width: 6, dash: [], glow: 16 }, hint: { color: '#5ad1ff', width: 4, dash: [10, 6], glow: 10 } };
 
 function polyPath(pts, inset = 0) {
   const cx = pts.reduce((s, p) => s + p[0], 0) / 4, cy = pts.reduce((s, p) => s + p[1], 0) / 4;
@@ -38,15 +41,28 @@ export function draw() {
   const visible = game.shown.filter(x => !x.lostAt);
   const member = new Map();
   for (const st of visible) for (const tid of st.tids) { if (!member.has(tid)) member.set(tid, []); member.get(tid).push(st); }
+  const L = learnView.on ? learnView : null;
+  const marked = new Map();   // label -> learn marks on it
+  if (L) for (const m of L.marks) for (const l of m.labels) { if (!marked.has(l)) marked.set(l, []); marked.get(l).push(m); }
   for (const t of tracks) {
     if (t.hits < 2) continue;
     const pts = corners(t.box).map(P);
     const sets = member.get(t.tid) || [];
+    const marks = L && t.label >= 0 ? marked.get(t.label) || [] : [];
     octx.setLineDash(t.seen ? [] : [4, 4]);
-    if (!sets.length) {
+    if (!sets.length && !marks.length) {
       octx.lineWidth = 1.5;
-      octx.strokeStyle = t.unreadable ? '#ff666655' : t.known ? '#ffffffa0' : '#ffffff45';
+      octx.strokeStyle = t.unreadable ? '#ff666655' : L?.dim ? (t.known ? '#ffffff50' : '#ffffff30') : t.known ? '#ffffffa0' : '#ffffff45';
       polyPath(pts); octx.stroke();
+    }
+    marks.forEach((m, k) => {
+      const st = MARK[m.kind] || MARK.set;
+      octx.setLineDash(st.dash); octx.lineWidth = st.width; octx.strokeStyle = st.color;
+      octx.shadowColor = st.color; octx.shadowBlur = st.glow;
+      polyPath(pts, -3 + k * 5); octx.stroke(); octx.shadowBlur = 0;
+    });
+    if (L && view.debug && L.touches.includes(t.label)) {
+      octx.setLineDash([3, 3]); octx.lineWidth = 2.5; octx.strokeStyle = '#ff8a00'; polyPath(pts, 4); octx.stroke();
     }
     sets.forEach((st, k) => {
       const sel = view.sel === st.key || (view.sel == null && k === 0 && st === visible[0]);
@@ -58,7 +74,7 @@ export function draw() {
     const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
     const x1 = Math.min(...xs), y2 = Math.max(...ys), w = Math.max(...xs) - x1;
     const fs = Math.min(15, w / 6.5);
-    if (view.labels && t.label >= 0 && fs >= 8) {
+    if (view.labels && !L?.hideLabels && t.label >= 0 && fs >= 8) {
       octx.font = `600 ${fs}px system-ui, sans-serif`;
       const txt = cardName(t.label) + (t.known ? '' : ' ?');
       const tw = Math.min(octx.measureText(txt).width + 10, w + 10);

@@ -8,16 +8,28 @@
 //   3. read the cards that need it most (new, uncovered, moved, uncertain, then a slow round-robin),
 //      as many as fit in the time budget, batched in one classifier run.
 //   4. call every set whose three cards are known; keep it up until one of its cards goes.
+//
+// Learn mode (learn.js): instead of step 4 the referee races the player; sets are only shown when it says so.
+// ?sim in the URL replaces camera + models with a simulated table (sim.js) feeding the same path.
 
-import { modelsReady, backendText } from './runtime.js';
-import { detect, detStats } from './detect.js';
-import { classify, clsStats } from './classify.js';
 import { tracks, resetTracks, updateTracks, addReading, pickReads, isLive, setStepMs } from './tracker.js';
 import { game, evaluate, resetGame, dismissShown } from './sets.js';
 import { view, draw, renderSetList, setupSetList, cardName } from './draw.js';
-import { unlockAudio, playSound, setupSoundSettings } from './sound.js';
+import { unlockAudio, playSound, say, setupSoundSettings } from './sound.js';
 import { cam, startCamera, setupCameraControls } from './camera.js';
 import { longSide, aabb, median } from './geometry.js';
+import { initLearnUI, learnOn, updateLearn, learnStatus, learnDebug, resetLearn, onLearn, learnLog, learnTest, learnState } from './learn.js';
+
+const SIM = new URLSearchParams(location.search).has('sim');
+let modelsReady, backendText, detect, detStats, classify, clsStats, sim = null;
+if (SIM) {
+  sim = await import('./sim.js');
+  ({ modelsReady, backendText, detect, detStats, classify, clsStats } = sim.pipeline);
+} else {
+  ({ modelsReady, backendText } = await import('./runtime.js'));
+  ({ detect, detStats } = await import('./detect.js'));
+  ({ classify, clsStats } = await import('./classify.js'));
+}
 
 const $ = id => document.getElementById(id);
 const video = $('video'), still = $('still'), statusEl = $('status'), statsEl = $('stats'), banner = $('banner');
@@ -82,16 +94,22 @@ async function step(src, W, H, isStill) {
     }
     nRead = reads.length;
   }
-  const { newSets } = evaluate(performance.now(), +$('minCards').value);
-  if (newSets) { announce(); callCount++; }
-  setStatus(game.status);
+  const learning = learnOn() && !isStill;
+  game.quiet = learning;
+  if (learning) { game.shown = []; updateLearn(now); setStatus(learnStatus()); learnUI.render(); }
+  else {
+    const { newSets } = evaluate(performance.now(), +$('minCards').value);
+    if (newSets) { announce(); callCount++; }
+    setStatus(game.status);
+  }
   draw(); renderSetList();
   const vis = game.shown.filter(s => !s.lostAt);
   window.__last = {
-    state: vis.length ? 'found' : 'scanning', status: game.status, calls: callCount,
+    state: vis.length ? 'found' : 'scanning', status: learning ? learnStatus() : game.status, calls: callCount,
     cards: tracks.filter(t => t.hits >= 2).map(t => ({ tid: t.tid, name: t.label >= 0 ? cardName(t.label) : null, cert: +t.cert.toFixed(3), known: t.known, seen: t.seen, box: [t.box.cx, t.box.cy, t.box.w, t.box.h, t.box.a].map(v => +v.toFixed(2)) })),
     sets: vis.map(s => s.labels.map(cardName)), nRead, budget, detMs: +detStats.ms.toFixed(1), clsMs: +clsStats.ms.toFixed(1), region: view.region,
   };
+  if (learnOn()) window.__last.learn = learnDebug(now);
   return nRead;
 }
 
@@ -108,13 +126,17 @@ function setStatus(s) { if (statusEl.textContent !== s) statusEl.textContent = s
 let running = false, loopToken = 0, fps = 0;
 async function loop(token) {
   while (running && token === loopToken) {
-    if (video.readyState < 2 || !video.videoWidth) { await sleep(50); continue; }
-    const W = video.videoWidth, H = video.videoHeight;
-    if (frameCanvas.width !== W || frameCanvas.height !== H) { frameCanvas.width = W; frameCanvas.height = H; }
-    frameCtx.drawImage(video, 0, 0, W, H);
+    let src = frameCanvas, W, H;
+    if (sim) { src = sim.frame(); W = sim.W; H = sim.H; }
+    else {
+      if (video.readyState < 2 || !video.videoWidth) { await sleep(50); continue; }
+      W = video.videoWidth; H = video.videoHeight;
+      if (frameCanvas.width !== W || frameCanvas.height !== H) { frameCanvas.width = W; frameCanvas.height = H; }
+      frameCtx.drawImage(video, 0, 0, W, H);
+    }
     const t0 = performance.now();
     try {
-      const n = await step(frameCanvas, W, H, false);
+      const n = await step(src, W, H, false);
       const dt = performance.now() - t0;
       setStepMs(dt);
       // reading a card is cheap next to detecting: allow reading to take up to half the detector's time
@@ -134,24 +156,24 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 function startScan() {
   unlockAudio();
-  still.style.display = 'none'; video.style.display = '';
-  resetTracks(); resetGame();
+  still.style.display = 'none'; video.style.display = sim ? 'none' : '';
+  resetTracks(); resetGame(); resetLearn('restart');
   running = true; loopToken++; loop(loopToken);
   $('startBtn').textContent = 'Stop'; $('startBtn').classList.add('running');
   keepAwake(); renderSetList();
 }
 function stopScan() {
-  running = false;
+  running = false; resetLearn('stopped');
   $('startBtn').textContent = 'Start'; $('startBtn').classList.remove('running');
   setStatus('Paused');
   wakeLock?.release?.().catch(() => {}); wakeLock = null;
 }
 const showErr = e => setStatus(e.message);
-const onCameraOpened = () => { resetTracks(); };
+const onCameraOpened = () => { resetTracks(); resetLearn('camera changed'); };
 
 $('startBtn').addEventListener('click', async () => {
   if (running) return stopScan();
-  try { if (!cam.stream) await startCamera(showErr, onCameraOpened); await modelsReady; startScan(); } catch (e) { setStatus(e.message); }
+  try { if (!cam.stream && !sim) await startCamera(showErr, onCameraOpened); await modelsReady; startScan(); } catch (e) { setStatus(e.message); }
 });
 $('nextBtn').addEventListener('click', () => { dismissShown(); renderSetList(); draw(); });
 $('gearBtn').addEventListener('click', () => $('settings').classList.toggle('open'));
@@ -167,6 +189,16 @@ $('introBtn').addEventListener('click', async () => {
   }
 });
 setupSetList(); setupSoundSettings(); setupCameraControls(showErr);
+const learnUI = initLearnUI({ playSound, say, soundMode: () => $('soundMode').value });
+window.__learn = { log: learnLog, state: learnState, test: learnTest, on: onLearn };
+
+// ---------- simulator: no camera, no models; start right away ----------
+if (sim) {
+  $('intro').style.display = 'none';
+  sim.setup({ stage: $('stage'), bar: $('cam') });
+  await modelsReady;
+  startScan();
+}
 
 // ---------- photo mode ----------
 async function runOnPhoto(file) {
