@@ -644,6 +644,7 @@ function onClick(e) {
   else if (act === 'reset-no') root.querySelector('.pg-confirm').hidden = true;
   else if (act === 'reset-yes') {
     try { resetSkill(); flash = 'All learn-mode data erased.'; } catch (err) { flash = 'Could not reset: ' + (err?.message || err); }
+    dataChanged();
     rerender();
   }
 }
@@ -669,10 +670,16 @@ async function onImport(e) {
   const f = e.target.files?.[0];
   e.target.value = '';
   if (!f) return;
-  try { importJSON(await f.text()); }
+  let ok = false;
+  try { ok = importJSON(await f.text()) !== false; }   // importJSON returns false for JSON that isn't an export
   catch (err) { setMsg('Could not import this file: ' + (err?.message || err)); return; }
+  if (!ok) { setMsg(`Could not import ${f.name}: it is not a learn-mode export.`); return; }
   flash = `Imported ${f.name}.`;
+  dataChanged();
   rerender();
 }
+
+// the main screen shows the score and target too: tell it the data changed
+const dataChanged = () => { try { window.dispatchEvent(new CustomEvent('set-learn-changed')); } catch {} };
 
 function setMsg(text) { const m = root.querySelector('.pg-msg'); if (m) m.textContent = text; }

@@ -31,7 +31,9 @@ export function playSound(mode) {
   if (mode === 'off' || now - lastAt < 1200) return;
   lastAt = now;
   if (mode === 'file' && customAudio) {
-    customAudio.currentTime = 0; busy(1000 * (customAudio.duration || 1.5) + 150);
+    customAudio.currentTime = 0;
+    const d = customAudio.duration;   // Infinity/NaN for some recordings (webm from MediaRecorder)
+    busy(1000 * (Number.isFinite(d) && d > 0 ? Math.min(d, 5) : 1.5) + 150);
     customAudio.play().catch(beep); return;
   }
   if (mode === 'voice' && 'speechSynthesis' in window) { say('Set!', { rate: 1.1, pitch: 1.2 }); return; }

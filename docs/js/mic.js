@@ -56,6 +56,26 @@ const cosine = (a, b) => {
   return d / Math.sqrt(na * nb || 1);
 };
 
+// fill out[have..] with room tone (audio from before the clip), crossfading over the last 5 ms
+function padWithTone(out, have, tone) {
+  const need = out.length - have;
+  if (need > 0 && tone.length >= 160) {
+    const F = Math.min(80, have), T = j => tone[j % tone.length];
+    for (let i = 0; i < F; i++) { const w = (i + 1) / (F + 1), j = have - F + i; out[j] = out[j] * (1 - w) + T(i) * w; }
+    for (let i = 0; i < need; i++) out[have + i] = T(F + i);
+  }
+  return out;
+}
+// the clip a live decision would have scored, cut from stored calibration audio (raw, onset at rawOff),
+// for the current model's clip shape: real audio up to the decision time, room tone after it
+function calibClip(c, spec) {
+  const raw = decClip(c.raw || c.clip), rawOff = c.raw ? c.rawOff : DEFAULT_CLIP.off;
+  const s = rawOff - spec.off, upto = rawOff + Math.round(c.decideMs ?? MIC_PARAMS.decideMs) * MIC_SR / 1000;
+  const out = new Float32Array(spec.n), have = clamp(Math.min(raw.length, upto) - s, 0, spec.n);
+  for (let i = 0; i < have; i++) out[i] = s + i >= 0 ? raw[s + i] : 0;
+  return padWithTone(out, have, raw.subarray(0, Math.max(0, s)));
+}
+
 // ---------- resampling (also runs inside the AudioWorklet: keep it self-contained) ----------
 // Windowed-sinc low-pass + resample to outRate with 64 precomputed fractional phases; works for 44.1,
 // 48 kHz or anything else. Output sample n sits exactly at input position n·step (no delay to correct).
@@ -177,20 +197,13 @@ export class OnsetDetector {
 
   // The clip the voice model expects: len samples with the onset at `off`. Audio that hasn't arrived yet
   // (the decision comes before the clip is full) is filled with room tone from just before the clip,
-  // i.e. what the model would most likely have heard after a short shout.
-  clip(n0, len = DEFAULT_CLIP.n, off = DEFAULT_CLIP.off) {
-    const s = n0 - off, have = clamp(this.n - s, 0, len), out = new Float32Array(len);
+  // i.e. what the model would most likely have heard after a short shout. `upto`: use audio only up to
+  // this sample (the calibration cuts its clip as a live decision would have seen it).
+  clip(n0, len = DEFAULT_CLIP.n, off = DEFAULT_CLIP.off, upto = this.n) {
+    const s = n0 - off, have = clamp(Math.min(this.n, upto) - s, 0, len), out = new Float32Array(len);
     this.read(s, s + have, out);
-    const need = len - have;
-    if (need > 0) {
-      const lo = Math.max(0, this.n - RING, s - need - 80), tone = this.read(lo, s);
-      if (tone.length >= 160) {
-        const F = Math.min(80, have), T = j => tone[j % tone.length];
-        for (let i = 0; i < F; i++) { const w = (i + 1) / (F + 1), j = have - F + i; out[j] = out[j] * (1 - w) + T(i) * w; }
-        for (let i = 0; i < need; i++) out[have + i] = T(F + i);
-      }
-    }
-    return out;
+    const need = len - have, lo = Math.max(0, this.n - RING, s - need - 80);
+    return padWithTone(out, have, this.read(lo, s));
   }
 
   _lv(k) { return this.lv[k % FH]; }
@@ -447,8 +460,8 @@ function saveCalib(c) {
 // against an embedding from an older one
 async function refreshCalibEmbedding() {
   const c = loadCalib();
-  if (!c?.clip || voiceState !== 'ready') return;
-  const r = await score(decClip(c.clip));
+  if (!(c?.raw || c?.clip) || voiceState !== 'ready') return;
+  const r = await score(calibClip(c, clipSpec()));
   if (r && calib === c) saveCalib({ ...c, emb: r.emb || null, p: r.p });
 }
 // tune the detector to this player: trigger relative to how far above the room their shout was
@@ -733,14 +746,17 @@ function runCalibration() {
     }
     status('warn', 'Checking…');
     buttons([['Skip', '', () => close(false, true)]]);
-    const c = clipSpec();
-    for (let i = 0; i < 40 && det.n < best.n0 - c.off + c.n; i++) await sleep(50);
-    const clip = det.clip(best.n0, c.n, c.off);
+    const c = clipSpec(), PRE = MIC_SR / 2, POST = MIC_SR;
+    for (let i = 0; i < 40 && det.n < best.n0 + Math.max(POST, c.n - c.off); i++) await sleep(50);
+    // a live decision comes when the sound is over (+ the quiet that ends it), within [minDecideMs, decideMs]
+    const decideMs = clamp(best.endFeat.durMs + det.P.hangMs, det.P.minDecideMs, det.P.decideMs);
+    const raw = det.read(best.n0 - PRE, best.n0 + POST);
+    const clip = calibClip({ raw: encClip(raw), rawOff: PRE, decideMs }, c);
     if (voiceState === 'loading') await Promise.race([voiceLoad, sleep(6000)]);
     const res = voiceState === 'ready' ? await score(clip) : null;
     if (m.dialog !== d || rec !== r) return;
     const f = best.endFeat, thr = thresholds();
-    result = { emb: res?.emb || null, peak: f.peakDb, rms: f.rmsDb, durationMs: f.durMs, noiseFloor: f.floorDb, p: res?.p ?? null, at: Date.now(), sibilantMs: f.sibilantMs, clip: encClip(clip) };
+    result = { emb: res?.emb || null, peak: f.peakDb, rms: f.rmsDb, durationMs: f.durMs, noiseFloor: f.floorDb, p: res?.p ?? null, at: Date.now(), sibilantMs: f.sibilantMs, raw: encClip(raw), rawOff: PRE, decideMs };
     const facts = `${(f.durMs / 1000).toFixed(2)} s, ${Math.round(f.peakExcess)} dB above the room` + (res ? `, score ${res.p.toFixed(2)}` : '');
     if (res && res.p < thr.pCalibrated) status('warn', `Heard a sound, but it didn’t sound much like “SET!”.<small>${facts}. Try again, or use it anyway.</small>`);
     else if (f.peakExcess < 18) status('warn', `Heard you, but quietly.<small>${facts}. In the game, shout at least this loud.</small>`);
