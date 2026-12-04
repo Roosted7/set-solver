@@ -25,7 +25,9 @@ export async function createSession(name, url, eps = ('gpu' in navigator) ? ['we
 }
 
 export const models = {};
-export const modelsReady = (async () => {
+// the simulator (?sim) has no camera: don't load the camera models (voice.js still waits on this)
+const SIM = typeof location !== 'undefined' && new URLSearchParams(location.search).has('sim');
+export const modelsReady = SIM ? Promise.resolve(models) : (async () => {
   models.det = await createSession('detector', 'models/detector_v3.onnx');
   models.cls = await createSession('classifier', 'models/classifier_v3.onnx');
   // warm-up so the first real frame isn't slow (shader compilation)
