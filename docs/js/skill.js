@@ -37,7 +37,8 @@ const CFG = {
   eta: 0.07, balGain: 0.1, balMax: 0.3,
   // P(hint | the timing allows) = base + slope·(how much slower the weakest set on the board is than your average,
   // log time ratio), and at most hintMax rounds with hints shown in any HINT_WINDOW rounds
-  hintBase: 0.2, hintSlope: 1.0, hintPmax: 0.85, hintMax: 3,
+  hintBase: 0.35, hintSlope: 1.0, hintPmax: 0.85, hintMax: 3,
+  hintQ: 0.55,              // first hint at this quantile of the player's predicted time for the board
   skew: true,               // skewness correction of each Laplace step (skewCorrect)
   // extra β0 variance when the last few rounds were persistently faster/slower than predicted
   adapt: 0.15, adaptZ: 1, adaptA: 0.3, adaptClip: 1,
@@ -48,7 +49,7 @@ const APP_MAX = 150;         // s, the app always calls eventually
 const NS_T0 = 1, NS_SIG = 0.5, NS_PRIOR = { m: Math.log(24), v: 0.5 }, NS_Q = 0.01, NS_Q_SESSION = 0.1;
 // Hints
 const HINT_MIN_ROUNDS = 5, HINT_WINDOW = 9;
-const HINT_LEAD = 2;
+const HINT_LEAD = 1.5;
 const HIST_MAX = 5000;
 
 // Priors (log-rate units; a rate factor r is a time factor r^(-1/k) ≈ r^-0.6). Population-like guesses:
@@ -467,7 +468,7 @@ function planHints(plan, X, mLam, mk) {
   if (S.totals.nObs < HINT_MIN_ROUNDS) return [];
   const recent = hist.slice(-3 * HINT_WINDOW).filter(r => r.how !== 'abandoned').slice(-(HINT_WINDOW - 1));
   if (recent.filter(r => r.hints?.length).length >= CFG.hintMax) return [];
-  const med = quantileT(mLam, mk, 0.5), first = Math.max(quantileT(mLam, mk, 0.65), 3), gap = Math.max(3, 0.3 * med);
+  const med = quantileT(mLam, mk, 0.5), first = Math.max(quantileT(mLam, mk, CFG.hintQ), 3), gap = Math.max(3, 0.3 * med);
   const last = plan.app.t - HINT_LEAD;
   if (first > last) return [];
   const wk = weakness(X), si = wk.indexOf(Math.max(...wk));
