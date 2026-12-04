@@ -100,7 +100,7 @@ await run('hand hovers over 4 non-set cards at the app\'s time: no hold, app on 
   (res, r, ctx, ok) => { ok(res?.winner === 'app', 'app should win'); ok(res.appCalledT < 4 + G + 1.5 * S, `called on time (${res?.appCalledT})`); ok(res.holds === 0, `no hold (${res?.holds})`); });
 
 await run('a big hand covers a set card and all its neighbours: not a touch', { appT: 5, actions: [{ at: 3500, do: ctx => { const c = set0(ctx)[0]; ctx.table.cover([c, ...neighboursOf(ctx, c, 8)], ctx.T(), 1500); } }] },
-  (res, r, ctx, ok) => { ok(res?.winner === 'app', 'app should win'); ok(!R.events.some(e => e.round === r.no && e.type === 'touch' && e.at < r.tBoard + 5000), 'no touch event'); ok(res.appCalledT < 6.2, `called once the hand is gone (${res?.appCalledT})`); });
+  (res, r, ctx, ok) => { ok(res?.winner === 'app', 'app should win'); ok(!R.events.some(e => e.round === r.no && e.type === 'touch' && e.at < r.tBoard + 5000), 'no touch event'); ok(res.appCalledT < 5 + LAG / 1000 + G + 3.5 * S, `called once the hand is gone (${res?.appCalledT})`); });
 
 await run('pointing at a set card across the app\'s time: hold, release, then app calls', { appT: 4, actions: [{ at: 3700, do: ctx => ctx.table.cover([set0(ctx)[0]], ctx.T(), 900) }] },
   (res, r, ctx, ok) => { ok(res?.winner === 'app', 'app should win after the release'); ok(res.holds >= 1 && res.releases >= 1, `held and released (${res?.holds}/${res?.releases})`); ok(res.appCalledT > 4.6 && res.appCalledT < 4.6 + 0.3 + G + 3 * S, `call delayed to after the release (${res?.appCalledT})`); });
@@ -140,7 +140,9 @@ await run('voice onset then reject: short hold only', { appT: 4, actions: [{ at:
 await run('hints at their times, never after the call; hinted card outlined', { appT: 6, hints: [{ t: 2, level: 1 }, { t: 4, level: 2, cards: s => [s[0]] }, { t: 5.9, level: 3, cards: s => [s[1]] }],
   actions: [{ at: 5000, do: ctx => ctx.table.cover([set0(ctx)[2]], ctx.T(), 2000) }] },
   (res, r, ctx, ok) => {
-    ok(res.hintsShown.length >= 2 && Math.abs(res.hintsShown[0].t - 2) < 0.1 + S && Math.abs(res.hintsShown[1].t - 4) < 0.1 + S, `hints at 2 and 4 (${JSON.stringify(res.hintsShown)})`);
+    // a hint due before the race started (the board took long to read) comes at the race start
+    const due = t => Math.max(t, (r.startedAt - r.tBoard) / 1000);
+    ok(res.hintsShown.length >= 2 && res.hintsShown.every((h, i) => h.t >= [2, 4][i] - 1e-6 && h.t - due([2, 4][i]) < 0.1 + S), `hints at 2 and 4 (${JSON.stringify(res.hintsShown)}, race from ${((r.startedAt - r.tBoard) / 1000).toFixed(2)})`);
     ok(res.hintsShown.every(h => h.t < res.appCalledT), 'all before the call');
     ok(res.hintsShown.length === 2, 'third hint (due during a hold, after the app\'s time) not shown');
   });

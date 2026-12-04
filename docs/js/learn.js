@@ -34,6 +34,7 @@ export const CFG = {
   MERGE_MS: 300,        // back for less than this (or 2 steps) and gone again = the same touch
   TOUCH_STEPS: 2,       // not seen this many steps in a row (or displaced, below) = touched
   TOUCH_DISP: 0.35,     // displacement from its place, in card short sides, that counts as moved
+  OFF_DISP: 0.12,       // ... and from which on it counts as leaving its place (timing of a push)
   SETTLE_MS: 800,       // after the view was disturbed (camera moved, board lost) no new touches this long
   NEIGH_R: 2.4,         // neighbours: card centres within this many short sides
   NEIGH_SEEN: 0.5,      // touch only if at least this fraction of the neighbours is still seen
@@ -115,6 +116,7 @@ function waitForBoard(now) {
   if (key === R.lastKey) { R.status = R.last?.how === 'call' && R.last?.winner === 'none' ? 'No set — deal 3 more' : n < 12 ? `${n} cards on the table` : 'Waiting for the next board'; return; }
   if (now - R.candSince < (n >= 12 ? CFG.STABLE_MS : CFG.END_STABLE_MS)) return;
   startRound(now, known);
+  race(now);
 }
 
 function startRound(now, cards) {
@@ -134,7 +136,7 @@ function startRound(now, cards) {
   for (const t of cards) cmap.set(t.label, {
     label: t.label, home: { cx: t.box.cx, cy: t.box.cy }, s: shortSide(t.box),
     inSet: pSets.some(s => s.includes(t.label)), neighbours: [],
-    vis: true, still: true, disp: 0, goneSince: 0, goneSteps: 0, missSince: 0, missSteps: 0, backSteps: 9, prevMiss: 0, backAt: 0, touchAt: 0, nTouch: 0, out: false,
+    vis: true, still: true, disp: 0, goneSince: 0, goneSteps: 0, missSince: 0, missSteps: 0, backSteps: 9, prevMiss: 0, backAt: 0, offSince: 0, touchAt: 0, nTouch: 0, out: false,
   });
   for (const a of cmap.values()) for (const b of cmap.values())
     if (a !== b && Math.hypot(a.home.cx - b.home.cx, a.home.cy - b.home.cy) < CFG.NEIGH_R * a.s) a.neighbours.push(b.label);
@@ -189,6 +191,8 @@ function observe(now, r) {
     const merge = Math.max(CFG.MERGE_MS, 2 * getStepMs());
     if (!c.still) { c.missSince ||= c.prevMiss && now - c.backAt < merge ? c.prevMiss : now; c.missSteps++; c.backSteps = 0; }
     else { if (c.missSince) { c.prevMiss = c.missSince; c.backAt = now; } c.missSince = 0; c.missSteps = 0; c.backSteps++; }
+    // off its place (relative to the camera drift) since when: a push, also one too slow to count as "moving"
+    if (c.vis) { if (c.disp > CFG.OFF_DISP) c.offSince ||= c.missSince || (c.prevMiss && now - c.backAt < merge ? c.prevMiss : now); else c.offSince = 0; }
     // a wrong triple put back: on the table again (anywhere)
     if (c.out && c.still && c.backSteps >= 2) { c.out = false; c.home = { cx: t.box.cx - r.shift[0], cy: t.box.cy - r.shift[1] }; emit('back', { label: c.label }); }
   }
@@ -201,6 +205,18 @@ function observe(now, r) {
   const hidden = [...r.cards.values()].filter(c => !c.vis && !c.out && !c.touchAt).length;
   if (hidden <= 5) r.clearSince ||= now; else r.clearSince = 0;
   const settling = now - (r.disturbedAt || -1e9) < Math.max(CFG.SETTLE_MS, 1.5 * getStepMs());
+  // the view changed (camera moved, settled again; or 4+ cards off their places at once): the cards' places
+  // are where they lie now, so a turned or zoomed camera doesn't look like pushed cards
+  const offN = [...r.cards.values()].filter(c => c.vis && !c.touchAt && !c.out && c.disp > CFG.TOUCH_DISP).length;
+  if (settling) r.rehome = true;
+  if ((r.rehome && !settling) || offN >= 4) {
+    for (const c of r.cards.values()) {
+      const t = idx.get(c.label);
+      if (c.vis && !c.touchAt && !c.out) { c.home = { cx: t.box.cx, cy: t.box.cy }; c.disp = 0; c.offSince = 0; }
+    }
+    r.shift = [0, 0]; r.rehome = false;
+    if (offN >= 4) r.disturbedAt = now;
+  }
   for (const c of r.cards.values()) {
     if (c.out) continue;
     if (c.touchAt) {
@@ -208,11 +224,13 @@ function observe(now, r) {
       if (c.still && c.disp < CFG.TOUCH_DISP && c.backSteps >= 2) { c.touchAt = 0; r.nReleases++; emit('release', { label: c.label }); }
       continue;
     }
-    if (!c.inSet || !c.missSince || settling) continue;
-    // gone for two steps (covered / picked up), or pushed clearly off its place; merely "moving" (jitter,
-    // a nudged phone) is not enough
-    const confirmed = c.goneSteps >= CFG.TOUCH_STEPS || (c.vis && c.disp > CFG.TOUCH_DISP);
-    if (confirmed && localMiss(c, r)) { c.touchAt = Math.max(c.missSince, r.startedAt); c.nTouch++; emit('touch', { label: c.label, ts: Math.round(c.touchAt), steps: c.missSteps, gone: c.goneSteps, disp: +c.disp.toFixed(2) }); }
+    // gone for two steps (covered / picked up), or pushed clearly off its place (timed from when it left
+    // it); merely "moving" (jitter, a nudged phone) is not enough
+    const pushed = c.vis && c.disp > CFG.TOUCH_DISP && c.offSince;
+    const start = Math.min(c.missSince || Infinity, pushed ? c.offSince : Infinity);
+    if (!c.inSet || start === Infinity || settling) continue;
+    const confirmed = c.goneSteps >= CFG.TOUCH_STEPS || pushed;
+    if (confirmed && localMiss(c, r)) { c.touchAt = Math.max(start, r.startedAt); c.nTouch++; emit('touch', { label: c.label, ts: Math.round(c.touchAt), steps: c.missSteps, gone: c.goneSteps, disp: +c.disp.toFixed(2) }); }
   }
   learnView.touches = [...r.cards.values()].filter(c => c.touchAt).map(c => c.label);
   return idx;
@@ -319,7 +337,7 @@ function race(now, r = R.round) {
   const candWin = Math.max(CFG.CAND_MS, CFG.TOUCH_STEPS * stepMs);
   const cand = [...r.cards.values()].some(c => c.inSet && !c.touchAt && !c.out && localMiss(c, r) && (
     (c.missSince && c.missSince <= limit && now - c.missSince < candWin) ||       // missing right now
-    (c.prevMiss && c.prevMiss <= limit && now - c.backAt < 1.5 * stepMs)));       // back this step: may go again
+    (c.prevMiss && c.prevMiss <= limit && now - c.backAt < 0.5 * stepMs)));       // back this very step: may go again
   let takeHold = false;
   if (takeProg) {
     const S = r.sets.filter(S => S.every(L => { const c = r.cards.get(L); return c.goneSince && !c.out; }))

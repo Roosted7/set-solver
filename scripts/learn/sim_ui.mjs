@@ -7,7 +7,8 @@ import path from 'node:path';
 import { serve, launch, repo } from './sim_browser.mjs';
 
 const { srv, url } = serve(path.join(repo, 'docs'));
-const browser = await launch();
+// a fake microphone, so the real mic.js can open a stream headless
+const browser = await launch(['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream']);
 const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
 const errors = [], logs = [];
 page.on('pageerror', e => errors.push(e.message));
@@ -40,15 +41,18 @@ await page.$eval('#learnTarget', el => { el.value = 65; el.dispatchEvent(new Eve
 const tgt = await page.evaluate(async () => (await import('./js/skill.js')).getTarget());
 ok(Math.abs(tgt - 0.65) < 1e-9 && (await page.textContent('#targetVal')).includes('65'), `slider sets the target (${tgt})`);
 
-// 🎤 on (stub enableMic -> ok), then off
-await page.click('#micBtn'); await page.waitForTimeout(300);
+// 🎤 on, then off (calibration skipped beforehand so mic.js doesn't ask)
+await page.evaluate(() => localStorage.setItem('set.voice.calibSkipped.v1', '1'));
+await page.click('#micBtn');
+await page.waitForFunction(() => document.getElementById('micBtn').classList.contains('on'), null, { timeout: 30000 }).catch(() => {});
 ok(await page.evaluate(() => document.getElementById('micBtn').classList.contains('on') && localStorage.getItem('set.learn.mic') === '1'), 'mic on and persisted');
 await page.click('#micBtn'); await page.waitForTimeout(300);
 ok(await page.evaluate(() => !document.getElementById('micBtn').classList.contains('on') && localStorage.getItem('set.learn.mic') === '0'), 'mic off');
 
 // 📈 -> openProgress (stub logs 'progress')
-await page.click('#progressBtn'); await page.waitForTimeout(400);
-ok(logs.some(l => l.startsWith('progress')) || await page.evaluate(() => !!document.querySelector('[id*=progress i]:not(#progressBtn)')), 'progress screen opened');
+await page.click('#progressBtn'); await page.waitForTimeout(600);
+ok(logs.some(l => l.startsWith('progress')) || await page.evaluate(() => !!document.querySelector('#progress.open, [id*=progress i]:not(#progressBtn)')), 'progress screen opened');
+await page.evaluate(async () => (await import('./js/progress.js')).closeProgress()); await page.waitForTimeout(300);
 
 // a played round updates the score; tap on the score -> confirm -> new game
 await page.evaluate(() => { const r = window.__learn.state().round; window.__sim.pick(r.sets[0]); });
