@@ -26,6 +26,9 @@ import * as skill from './skill.js';
 export const CFG = {
   STABLE_MS: 400,       // board complete: label multiset unchanged this long
   END_STABLE_MS: 4000,  // ... with fewer than 12 cards (end of the deck; longer than dealing 3 usually takes)
+  END_AFTER_FULL_MS: 12000, // ... and this long right after a round on 12+ cards (that's a deal in progress)
+  NO_CALL_MS: 20000,    // a wrong triple kept in hand that holds a card of every set: the round ends after this
+  GAP_MS: 2000,         // processing paused this long (or 4 steps): the race can't be judged, abandon it
   LATE_MS: 5000,        // board start is never put more than this before the moment the board was read
   GRACE_MS: 350,        // a touch up to this long (+ one processing step) after the app's call still wins
   HOLD_AFTER_MS: 1500,  // a touch holds the app's call until this long after the last touch ...
@@ -53,7 +56,7 @@ export const learnView = { on: false, marks: [], hideLabels: false, dim: false, 
 export const learnTest = { planHook: null };   // tests only: adjust a plan before the round starts
 
 const R = { on: false, state: 'off', status: '', cand: '', candSince: 0, lastKey: '', roundNo: 0, round: null,
-  last: null, earlyShout: null, events: [], results: [] };
+  last: null, earlyShout: null, prevStep: 0, notBefore: 0, lastBoardN: null, events: [], results: [] };
 const listeners = new Set();
 export const onLearn = cb => { listeners.add(cb); return () => listeners.delete(cb); };
 function emit(type, data = {}) {
@@ -69,21 +72,35 @@ export const learnState = () => R;
 export function setLearnOn(on) {
   on = !!on;
   if (on === R.on) return;
+  const key = keptKey();
   if (!on && R.state === 'race') abandon(performance.now(), 'learn mode off');
   R.on = on; learnView.on = on;
   if (on) { try { skill.initSkill(); } catch (e) { console.error(e); } }
-  toWait(); R.lastKey = '';
+  toWait(); R.lastKey = key; R.prevStep = 0; R.notBefore = performance.now();
   R.state = on ? 'wait' : 'off';
   emit(on ? 'on' : 'off');
 }
+// after a reset: a board whose round was decided (the app called, nobody took its set yet) must not race
+// again; an abandoned race may
+const keptKey = () => (R.state === 'called' ? R.round.key : R.state === 'race' ? '' : R.lastKey);
 export const learnOn = () => R.on;
 
 // camera restarted / scanning stopped: a race in progress can't be judged
 export function resetLearn(reason = 'reset') {
   if (!R.on) return;
+  const key = keptKey();
   if (R.state === 'race') abandon(performance.now(), reason);
-  toWait(); R.lastKey = '';
+  toWait(); R.lastKey = key; R.prevStep = 0; R.notBefore = performance.now();
 }
+
+// the race can't be judged while nothing is processed (tab hidden, a dialog open): abandon it; the clock of
+// the next race starts no earlier than resumeLearn()
+export function pauseLearn(reason = 'paused', now = performance.now()) {
+  if (!R.on) return;
+  if (R.state === 'race') abandon(now, reason);
+  R.cand = ''; R.notBefore = now;
+}
+export function resumeLearn() { R.prevStep = 0; R.notBefore = performance.now(); R.cand = ''; }
 
 function toWait() {
   R.state = R.on ? 'wait' : 'off'; R.round = null; R.cand = '';
@@ -93,6 +110,11 @@ function toWait() {
 // ---------------------------------------------------------------- per step
 export function updateLearn(now) {
   if (!R.on) return;
+  // a long gap between steps (page suspended, phone locked, main thread blocked): what happened meanwhile
+  // wasn't seen, so a race in progress is abandoned and no time from the gap is ever counted
+  const gap = R.prevStep ? now - R.prevStep : 0;
+  R.prevStep = now;
+  if (gap > Math.max(CFG.GAP_MS, 4 * getStepMs())) pauseLearn('paused ' + (gap / 1000).toFixed(1) + ' s', now);
   if (R.state === 'wait') waitForBoard(now);
   else if (R.state === 'race') race(now);
   else if (R.state === 'called') afterCall(now);
@@ -110,13 +132,26 @@ function waitForBoard(now) {
   if (!cards.length) R.status = R.last ? 'Deal the next cards' : 'Lay out 12 cards';
   else if (known.length < cards.length) R.status = `Reading cards… ${known.length}/${cards.length}`;
   else R.status = n < 12 ? `${n} cards on the table` : 'Reading the board…';
+  // a card of the candidate board being read again (re-check, after a flicker) doesn't change the board
+  const rereading = known.length < cards.length && R.cand && cards.length === R.candN && !moving && labels.every(l => R.candSet.has(l));
+  if (rereading) return;
   if (known.length < cards.length || moving || dup || n < 3 || n % 3 || n > 21) { R.cand = ''; return; }
   const key = labels.join('.');
-  if (key !== R.cand) { R.cand = key; R.candSince = now; return; }
-  if (key === R.lastKey) { R.status = R.last?.how === 'call' && R.last?.winner === 'none' ? 'No set — deal 3 more' : n < 12 ? `${n} cards on the table` : 'Waiting for the next board'; return; }
-  if (now - R.candSince < (n >= 12 ? CFG.STABLE_MS : CFG.END_STABLE_MS)) return;
+  if (key !== R.cand) { R.cand = key; R.candSince = now; R.candN = n; R.candSet = new Set(labels); return; }
+  if (sameBoard(key, R.lastKey)) { R.status = R.last?.how === 'call' && R.last?.winner === 'none' ? 'No set — deal 3 more' : n < 12 ? `${n} cards on the table` : 'Waiting for the next board'; return; }
+  const need = n >= 12 ? CFG.STABLE_MS : R.lastBoardN != null && R.lastBoardN < 12 ? CFG.END_STABLE_MS : CFG.END_AFTER_FULL_MS;
+  if (now - R.candSince < need) return;
   startRound(now, known);
   race(now);
+}
+
+// the same board as the last round's: fewer than 3 cards differ (a new board after a take, a deal or the
+// end of the deck differs by 3 or more; one misread card after a restart must not make it a new board)
+function sameBoard(a, b) {
+  if (!a || !b) return false;
+  const A = new Set(a.split('.')), B = b.split('.');
+  const common = B.filter(x => A.has(x)).length;
+  return A.size + B.length - 2 * common < 3;
 }
 
 function startRound(now, cards) {
@@ -129,7 +164,7 @@ function startRound(now, cards) {
   if (learnTest.planHook) plan = learnTest.planHook(plan) || plan;
   const pSets = plan.sets?.length ? plan.sets : sets;
   // board start: when the last card of this board settled (appeared or stopped moving)
-  let tBoard = Math.max(...cards.map(t => t.stillSince || t.seenAt));
+  let tBoard = Math.max(R.notBefore || 0, ...cards.map(t => t.stillSince || t.seenAt));
   const late = tBoard < now - CFG.LATE_MS;
   tBoard = Math.min(now, Math.max(tBoard, now - CFG.LATE_MS));
   const cmap = new Map();
@@ -182,7 +217,9 @@ function observe(now, r) {
   if (camMove) r.camMoves = (r.camMoves || 0) + 1;
   for (const c of r.cards.values()) {
     const t = idx.get(c.label);
-    c.vis = !!t && t.seen;
+    // a card that was gone counts as back only once it has been read again: a new card put down where it lay
+    // first shows up under its old track (and label) until it is read
+    c.vis = !!t && t.seen && (!c.goneSince || t.fresh);
     c.disp = c.vis ? Math.hypot(t.box.cx - c.home.cx - r.shift[0], t.box.cy - c.home.cy - r.shift[1]) / c.s : 0;
     c.still = c.vis && (!isMoving(t) || camMove);
     if (!c.vis) { c.goneSince ||= now; c.goneSteps++; } else { c.goneSince = 0; c.goneSteps = 0; }
@@ -346,8 +383,10 @@ function race(now, r = R.round) {
   }
   const voiceHold = r.voiceHoldUntil > now;
   const blind = missing.length > r.n / 2 && !takeProg;   // most of the board out of sight: nothing to call on
-  const hold = touchHold || takeHold || voiceHold || blind || replacing || !!r.claim;
-  if (hold && !r.holdOn) { r.holdOn = true; r.nHolds++; emit('hold', { touch: touchHold, take: takeHold, voice: voiceHold, blind, replacing, claim: !!r.claim }); }
+  const noCall = !r.plan.noSet && r.sets.length > 0 && !appSet(r);   // every set has a card in the player's hand
+  if (noCall) { r.noCallSince ||= now; if (now - r.noCallSince > CFG.NO_CALL_MS) return wrongEnds(now, r); } else r.noCallSince = 0;
+  const hold = touchHold || takeHold || voiceHold || blind || replacing || noCall || !!r.claim;
+  if (hold && !r.holdOn) { r.holdOn = true; r.nHolds++; emit('hold', { touch: touchHold, take: takeHold, voice: voiceHold, blind, replacing, noCall, claim: !!r.claim }); }
   if (!hold && r.holdOn) { r.holdOn = false; r.holdEndAt = now; emit('unhold', {}); }
   if (hold) { if (r.commitAt) emit('uncommit', {}); r.commitAt = 0; }
 
@@ -370,6 +409,14 @@ function race(now, r = R.round) {
   R.status = r.claim ? 'You called SET! — take it' : 'Board read · clock running';
 }
 
+// the set the app calls: its planned one, unless a card of it is out (a wrong triple in the player's hand)
+function appSet(r) {
+  if (r.plan.noSet || !r.sets.length) return null;
+  const onTable = s => s && s.every(L => !r.cards.get(L)?.out);
+  const planned = r.sets[r.plan.app.setIndex];
+  return onTable(planned) ? planned : r.sets.find(onTable) || null;
+}
+
 function playerWins(now, r, take, how, tPlayer) {
   const playerT = sec(Math.max(0, tPlayer - r.tBoard));
   record(r, { winner: 'player', how, playerT, takenSet: take.S, censorT: null, appCalledT: null });
@@ -379,7 +426,7 @@ function playerWins(now, r, take, how, tPlayer) {
 
 // the app calls: its set (or "no set") is shown and said; the round is decided (recorded now)
 function reveal(now, r, why) {
-  const plan = r.plan, set = plan.noSet || plan.app.setIndex < 0 ? null : r.sets[plan.app.setIndex] || r.sets[0] || null;
+  const plan = r.plan, set = plan.noSet || plan.app.setIndex < 0 ? null : appSet(r) || r.sets[plan.app.setIndex] || r.sets[0] || null;
   const appCalledT = sec(now - r.tBoard);
   r.revealed = { set, at: now, why };
   if (!set) {   // no-set boards are not scored (a "SET!" shouted at one is still recorded as a false call)
@@ -404,9 +451,9 @@ function dealt(now, r, ts) {
     R.status = 'Right, no set';
     return endRound(r);
   }
-  const set = r.sets[r.plan.app.setIndex] || r.sets[0];
-  record(r, { winner: 'app', how: 'dealt', playerT: null, takenSet: null, censorT: t, appCalledT: null });
+  const set = appSet(r) || r.sets[r.plan.app.setIndex] || r.sets[0];
   r.revealed = { set, at: now, why: 'dealt' };
+  record(r, { winner: 'app', how: 'dealt', playerT: null, takenSet: null, censorT: t, appCalledT: null });
   learnView.marks = [{ labels: set, kind: 'set' }]; learnView.hideLabels = false; learnView.dim = false;
   R.state = 'called'; R.status = 'There was a set!';
   emit('call', { set, why: 'dealt', appCalledT: null, noSet: false });
@@ -440,11 +487,13 @@ function afterCall(now, r = R.round) {
   const idx = observe(now, r);
   const take = findTake(now, r);
   const ex = extras(r, idx);
-  if (ex.fresh.length) r.extraSince ||= now; else r.extraSince = 0;
+  const outN = [...r.cards.values()].filter(c => c.out).length;
+  if (ex.fresh.length || (outN && ex.swapped.length)) r.extraSince ||= now; else r.extraSince = 0;
   const newCards = r.extraSince && now - r.extraSince >= CFG.DEAL_MS;
+  const shownGone = r.revealed.set?.some(L => r.cards.get(L)?.out);   // part of a wrong triple not put back
   const missing = [...r.cards.values()].filter(c => !c.vis && !c.out).length;
   if (missing >= 4) r.unexplainedSince ||= now; else r.unexplainedSince = 0;
-  if (take || (newCards && !r.revealed.set) || (r.unexplainedSince && now - r.unexplainedSince > CFG.ABANDON_MS) || now - r.revealed.at > CFG.CALLED_MAX_MS) {
+  if (take || (newCards && (!r.revealed.set || outN || shownGone)) || (r.unexplainedSince && now - r.unexplainedSince > CFG.ABANDON_MS) || now - r.revealed.at > CFG.CALLED_MAX_MS) {
     if (take) emit('taken', { set: take.S, app: r.revealed.set ? setKey(take.S) === setKey(r.revealed.set) : false });
     learnView.marks = [];
     return endRound(r);
@@ -459,12 +508,13 @@ function record(r, res, reason) {
   try { out = skill.recordRound(result); } catch (e) { console.error('recordRound failed', e); }
   const feedback = out?.feedback || null;
   R.last = { no: r.no, winner: res.winner, how: res.how };
+  if (res.how !== 'abandoned') R.lastBoardN = r.n;
   R.results.push({ no: r.no, id: r.plan.id, key: r.key, n: r.n, nSets: r.sets.length, appT: r.plan.app.t, appSet: r.plan.app.setIndex,
     noSet: !!r.plan.noSet, hints: (r.plan.hints || []).map(h => h.t), tBoard: Math.round(r.tBoard), startedAt: Math.round(r.startedAt),
     late: r.late, decidedAt: Math.round(performance.now()), holds: r.nHolds, releases: r.nReleases, holdMs: Math.round(r.holdTotal), reason: reason || null,
     ...res, hintsShown: result.hintsShown, wrong: result.wrong, feedback: feedback?.text || null });
   learnView.hideLabels = false; learnView.dim = false;
-  emit('result', { result, feedback, reason: reason || null, how: res.how, winner: res.winner, no: r.no });
+  emit('result', { result, feedback, shown: r.revealed?.set || null, reason: reason || null, how: res.how, winner: res.winner, no: r.no });
 }
 
 // mic.js events: {type:'onset'|'shout'|'reject', t}
@@ -507,18 +557,20 @@ const put = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 const fmt = t => t == null ? '' : `${t < 10 ? t.toFixed(1) : t.toFixed(0)} s`;
 const ATTR_NAME = { number: 'number', color: 'colour', shape: 'shape', fill: 'fill' };
 
-// mic.js is loaded as soon as learn mode is on (and on first use: 🎤, or the simulator's "SET!"); the
-// referee listens from then on. It must be loaded before the 🎤 tap: enableMic creates its AudioContext
-// before its first await, which iOS only allows inside the tap itself.
-let mic = null, micOn = false, micLoad = null;
+// mic.js is loaded at startup (initLearnUI), whether or not learn mode is on; the referee listens from then
+// on. It must be loaded before any tap that turns the mic on: enableMic creates its AudioContext before its
+// first await, which iOS only allows inside the tap itself.
+let mic = null, micOn = false, micBusy = false, micLoad = null;
 function loadMic() {
   return micLoad ||= import('./mic.js').then(m => { if (!mic) { mic = m; mic.onVoice(learnVoice); } return mic; })
     .catch(e => { micLoad = null; throw e; });
 }
 export const getMic = loadMic;
 
-export function initLearnUI({ playSound, say, soundMode, unlockAudio }) {
+export function initLearnUI({ playSound, say, soundMode, unlockAudio = () => {} }) {
   const $ = id => document.getElementById(id);
+  const speak = text => { if (soundMode() !== 'off') say(text); };   // Sound = off: learn mode is silent too
+  loadMic().catch(() => {});
   const app = $('app'), banner = $('banner');
   const show = (el, on) => { el.hidden = !on; };
   let bannerTimer = 0;
@@ -536,21 +588,26 @@ export function initLearnUI({ playSound, say, soundMode, unlockAudio }) {
     $('micBtn').classList.toggle('on', micOn);
   };
   $('learnBtn').addEventListener('click', () => {
-    setLearnOn(!R.on); put(STORE.on, R.on ? '1' : '0'); sync(); refreshScore(); render();
-    if (R.on) loadMic().catch(() => {});
-    if (R.on && get(STORE.mic) === '1' && !micOn) toggleMic(true);
+    unlockAudio();
+    setLearnOn(!R.on); put(STORE.on, R.on ? '1' : '0');
+    // off: the mic goes off too (its button is hidden), but the preference stays for next time
+    if (!R.on && micOn) { micOn = false; try { mic?.disableMic(); } catch {} }
+    if (R.on) { refreshScore(); if (get(STORE.mic) === '1' && !micOn) toggleMic(true); }
+    sync(); render();
   });
   const slider = $('learnTarget');
   const syncTarget = () => {
     const v = Math.round(skill.getTarget() * 100);
     slider.value = v; $('targetVal').textContent = `${v} %`;
-    let rec = null; try { const s = skill.summary(); if (s.rounds >= 5) rec = s.appRateRecent; } catch {}
+    let rec = null; try { const r = skill.recentAppRate(); if (r.n >= 5) rec = r.rate; } catch {}
     $('recentRate').textContent = rec == null ? '' : `lately ${Math.round(rec * 100)} %`;
   };
   slider.addEventListener('input', () => { skill.setTarget(+slider.value / 100); $('targetVal').textContent = `${Math.round(skill.getTarget() * 100)} %`; });
   slider.addEventListener('change', syncTarget);
   async function toggleMic(on) {
     if (!on) { micOn = false; put(STORE.mic, '0'); sync(); try { (await loadMic()).disableMic(); } catch {} return; }
+    if (micBusy) return;
+    micBusy = true;
     try {
       // no await before enableMic when mic.js is already loaded (see loadMic)
       const res = await (mic ? mic.enableMic({ calibrate: 'ask' }) : loadMic().then(m => m.enableMic({ calibrate: 'ask' })));
@@ -558,28 +615,37 @@ export function initLearnUI({ playSound, say, soundMode, unlockAudio }) {
       if (!micOn) flash('🎤 off', 'small');
       if (!micOn && res?.error) R.status = 'Microphone: ' + res.error;
     } catch (e) { micOn = false; console.error(e); R.status = 'Microphone: ' + e.message; }
+    micBusy = false;
     put(STORE.mic, micOn ? '1' : '0'); sync();
   }
-  $('micBtn').addEventListener('click', () => toggleMic(!micOn));
+  $('micBtn').addEventListener('click', () => { unlockAudio(); toggleMic(!micOn); });
   $('progressBtn').addEventListener('click', async () => {
     try { (await import('./progress.js')).openProgress(); } catch (e) { console.error(e); }
   });
   $('score').addEventListener('click', () => {
-    if (!confirm('Start a new game? The score goes back to 0 – 0.')) return;
+    pauseLearn('new-game dialog');   // nothing is processed while the dialog is open
+    const yes = confirm('Start a new game? The score goes back to 0 – 0.');
+    resumeLearn();
+    if (!yes) return;
     try { skill.newGame(); } catch (e) { console.error(e); }
     refreshScore();
   });
+  // the tab hidden / phone locked: the race can't be judged
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pauseLearn('hidden'); else resumeLearn(); });
+  // progress.js imported or reset the history
+  window.addEventListener('set-learn-changed', () => refreshScore());
 
   // ---- score, indicator, hint, result card
-  function refreshScore() {
+  function refreshScore() {   // cheap getters: summary() is for the progress screen
     let s = { you: 0, app: 0 };
-    try { s = skill.summary().session || s; } catch {}
+    try { s = skill.sessionScore() || s; } catch {}
     $('scoreYou').textContent = s.you; $('scoreApp').textContent = s.app;
     syncTarget();
   }
   // indicator and hint follow the referee's state (called every step; touches the DOM only on changes)
   let shown = '';
   function render() {
+    if (micOn && mic && !mic.micEnabled()) { micOn = false; sync(); }   // mic.js turned itself off (track ended)
     const r = R.round, racing = R.state === 'race';
     const ind = racing ? (r?.claim ? 'You called SET! — take it' : 'board read · clock running') : R.state === 'called' ? R.status : '';
     const hint = racing && r?.hint ? r.hint.text || '' : '';
@@ -624,15 +690,15 @@ export function initLearnUI({ playSound, say, soundMode, unlockAudio }) {
   }
   function onEvent(type, d) {
     if (type === 'race') hideCardSoon();
-    else if (type === 'hint') { if (d.hint.say) say(d.hint.say); }
+    else if (type === 'hint') { if (d.hint.say) speak(d.hint.say); }
     else if (type === 'claim') flash('SET?', 'you');
     else if (type === 'wrong') {
       showCard(cardBlock(d.labels || [], `<b class="bad">Not a set</b>`, `<span class="whyNot">${d.why || ''}</span>`), 'wrong', 8000);
-      say('Not a set.');
+      speak('Not a set.');
     } else if (type === 'call') {
-      if (d.noSet) { flash('No set', 'small'); say('No set. Deal three more.'); }
-      else if (d.why === 'dealt') { flash('There was a set!', 'small'); say('There was a set.'); }
-      else if (d.why === 'false_call') { flash('No set taken', 'small'); say('No set taken.'); }
+      if (d.noSet) { flash('No set', 'small'); speak('No set. Deal three more.'); }
+      else if (d.why === 'dealt') { flash('There was a set!', 'small'); speak('There was a set.'); }
+      else if (d.why === 'false_call') { flash('No set taken', 'small'); speak('No set taken.'); }
       else {
         flash('SET!');
         playSound(soundMode());
@@ -641,7 +707,7 @@ export function initLearnUI({ playSound, say, soundMode, unlockAudio }) {
     } else if (type === 'result') {
       refreshScore();
       const res = d.result, plan = res.plan, fb = d.feedback?.text || '';
-      const appSet = plan.noSet || plan.app.setIndex < 0 ? null : (plan.sets || [])[plan.app.setIndex];
+      const appSet = d.shown || (plan.noSet || plan.app.setIndex < 0 ? null : (plan.sets || [])[plan.app.setIndex]);
       if (res.how === 'abandoned') { /* nothing to show */ }
       else if (res.winner === 'player') { showCard(cardBlock(res.takenSet, `<b class="you">You!</b> ${fmt(res.playerT)}`, fb), 'you'); flash('You!', 'you small'); }
       else if (res.winner === 'app' && appSet) {
@@ -658,12 +724,18 @@ export function initLearnUI({ playSound, say, soundMode, unlockAudio }) {
   onLearn(onEvent);
   const pending = get(STORE.on) === '1';
   setLearnOn(pending);
-  if (pending) loadMic().catch(() => {});
-  sync(); refreshScore(); render();
-  // the microphone needs a user gesture: re-enable it on the first tap if it was on
-  if (pending && get(STORE.mic) === '1') {
-    const once = () => { window.removeEventListener('pointerdown', once, true); if (R.on && !micOn) toggleMic(true); };
-    window.addEventListener('pointerdown', once, true);
+  sync(); render();
+  if (pending) refreshScore();   // (learn mode off: don't touch the skill model at startup)
+  // the microphone needs a user gesture: re-enable it on the first tap if it was on. A click listener on the
+  // window runs after the button's own handler, so a first tap on 🎓 that turns learn mode off doesn't turn the
+  // mic on, and taps on 🎓 / 🎤 handle the mic themselves.
+  if (get(STORE.mic) === '1') {
+    const once = e => {
+      window.removeEventListener('click', once);
+      if (e.target?.closest?.('#learnBtn, #micBtn')) return;
+      if (R.on && !micOn && get(STORE.mic) === '1') { unlockAudio(); toggleMic(true); }
+    };
+    window.addEventListener('click', once);
   }
   return { render, refreshScore };
 }
