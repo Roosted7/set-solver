@@ -1,6 +1,11 @@
 // "Set!" sound: voice, beep or the user's own recording.
 const $ = id => document.getElementById(id);
-let audioCtx = null, customAudio = null, lastAt = 0;
+let audioCtx = null, customAudio = null, lastAt = 0, busyUntil = 0;
+
+// performance.now() time until which the app's own sound may still be playing
+// (the microphone ignores onsets before this, so the app never hears its own "Set!")
+export const audioBusyUntil = () => busyUntil;
+const busy = ms => { busyUntil = Math.max(busyUntil, performance.now() + ms); };
 
 export function unlockAudio() {
   try { audioCtx ||= new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {}
@@ -10,6 +15,7 @@ export function unlockAudio() {
 
 function beep() {
   if (!audioCtx) return;
+  busy(450);
   const t = audioCtx.currentTime;
   [880, 1320].forEach((f, i) => {
     const o = audioCtx.createOscillator(), g = audioCtx.createGain();
@@ -24,12 +30,22 @@ export function playSound(mode) {
   const now = performance.now();
   if (mode === 'off' || now - lastAt < 1200) return;
   lastAt = now;
-  if (mode === 'file' && customAudio) { customAudio.currentTime = 0; customAudio.play().catch(beep); return; }
-  if (mode === 'voice' && 'speechSynthesis' in window) {
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance('Set!'); u.rate = 1.1; u.pitch = 1.2; speechSynthesis.speak(u); return;
+  if (mode === 'file' && customAudio) {
+    customAudio.currentTime = 0; busy(1000 * (customAudio.duration || 1.5) + 150);
+    customAudio.play().catch(beep); return;
   }
+  if (mode === 'voice' && 'speechSynthesis' in window) { say('Set!', { rate: 1.1, pitch: 1.2 }); return; }
   beep();
+}
+
+// Speak a short text (hints, "no set", ...). Interrupts whatever is being said.
+export function say(text, { rate = 1.05, pitch = 1, interrupt = true } = {}) {
+  if (!('speechSynthesis' in window)) return;
+  if (interrupt) speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text); u.rate = rate; u.pitch = pitch;
+  busy(400 + 75 * text.length / rate);
+  u.onend = () => busy(200);
+  speechSynthesis.speak(u);
 }
 
 export function setupSoundSettings() {

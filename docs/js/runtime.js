@@ -11,8 +11,8 @@ try { ort.env.webgpu.powerPreference = 'high-performance'; } catch {}
 
 export const backends = {};   // model name -> execution provider actually used
 
-async function create(name, url) {
-  const eps = ('gpu' in navigator) ? ['webgpu', 'wasm'] : ['wasm'];
+// also used by voice.js (create sessions one at a time: await modelsReady first)
+export async function createSession(name, url, eps = ('gpu' in navigator) ? ['webgpu', 'wasm'] : ['wasm']) {
   let lastErr;
   for (const ep of eps) {
     try {
@@ -26,8 +26,8 @@ async function create(name, url) {
 
 export const models = {};
 export const modelsReady = (async () => {
-  models.det = await create('detector', 'models/detector_v3.onnx');
-  models.cls = await create('classifier', 'models/classifier_v3.onnx');
+  models.det = await createSession('detector', 'models/detector_v3.onnx');
+  models.cls = await createSession('classifier', 'models/classifier_v3.onnx');
   // warm-up so the first real frame isn't slow (shader compilation)
   await models.det.run({ [models.det.inputNames[0]]: new ort.Tensor('float32', new Float32Array(3 * 640 * 640), [1, 3, 640, 640]) });
   await models.cls.run({ [models.cls.inputNames[0]]: new ort.Tensor('float32', new Float32Array(4 * 3 * 144 * 96), [4, 3, 144, 96]) });
