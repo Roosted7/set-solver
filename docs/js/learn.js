@@ -507,11 +507,13 @@ const put = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 const fmt = t => t == null ? '' : `${t < 10 ? t.toFixed(1) : t.toFixed(0)} s`;
 const ATTR_NAME = { number: 'number', color: 'colour', shape: 'shape', fill: 'fill' };
 
-// mic.js is loaded on first use (🎤, or the simulator's "SET!"); the referee listens from then on
-let mic = null, micOn = false;
-async function loadMic() {
-  if (!mic) { const m = await import('./mic.js'); if (!mic) { mic = m; mic.onVoice(learnVoice); } }
-  return mic;
+// mic.js is loaded as soon as learn mode is on (and on first use: 🎤, or the simulator's "SET!"); the
+// referee listens from then on. It must be loaded before the 🎤 tap: enableMic creates its AudioContext
+// before its first await, which iOS only allows inside the tap itself.
+let mic = null, micOn = false, micLoad = null;
+function loadMic() {
+  return micLoad ||= import('./mic.js').then(m => { if (!mic) { mic = m; mic.onVoice(learnVoice); } return mic; })
+    .catch(e => { micLoad = null; throw e; });
 }
 export const getMic = loadMic;
 
@@ -535,6 +537,7 @@ export function initLearnUI({ playSound, say, soundMode, unlockAudio }) {
   };
   $('learnBtn').addEventListener('click', () => {
     setLearnOn(!R.on); put(STORE.on, R.on ? '1' : '0'); sync(); refreshScore(); render();
+    if (R.on) loadMic().catch(() => {});
     if (R.on && get(STORE.mic) === '1' && !micOn) toggleMic(true);
   });
   const slider = $('learnTarget');
@@ -549,8 +552,8 @@ export function initLearnUI({ playSound, say, soundMode, unlockAudio }) {
   async function toggleMic(on) {
     if (!on) { micOn = false; put(STORE.mic, '0'); sync(); try { (await loadMic()).disableMic(); } catch {} return; }
     try {
-      const m = await loadMic();
-      const res = await m.enableMic({ calibrate: 'ask' });
+      // no await before enableMic when mic.js is already loaded (see loadMic)
+      const res = await (mic ? mic.enableMic({ calibrate: 'ask' }) : loadMic().then(m => m.enableMic({ calibrate: 'ask' })));
       micOn = !!res?.ok;
       if (!micOn) flash('🎤 off', 'small');
       if (!micOn && res?.error) R.status = 'Microphone: ' + res.error;
@@ -655,6 +658,7 @@ export function initLearnUI({ playSound, say, soundMode, unlockAudio }) {
   onLearn(onEvent);
   const pending = get(STORE.on) === '1';
   setLearnOn(pending);
+  if (pending) loadMic().catch(() => {});
   sync(); refreshScore(); render();
   // the microphone needs a user gesture: re-enable it on the first tap if it was on
   if (pending && get(STORE.mic) === '1') {
